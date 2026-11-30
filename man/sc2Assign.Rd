@@ -2,46 +2,66 @@
 % Please edit documentation in R/sc2Assign_function.R
 \name{sc2Assign}
 \alias{sc2Assign}
-\alias{SC_sc2Assign}
-\title{SC_sc2Assign Function}
+\title{sc2Assign Function}
 \usage{
-SC_sc2Assign(WAffinity_tabel, scData, percentile, reduction = "umap")
-
 sc2Assign(
   count.matrix,
   norm.matrix,
   marker.genes,
   scData,
   percentile = 0.25,
-  reduction = "umap"
+  reduction = "tsne",
+  zero_marker = c("none", "knn"),
+  nn_graph = "RNA_nn",
+  nn_reduction = "pca",
+  nn_dims = NULL,
+  n_iter = 3
 )
 }
 \arguments{
-\item{WAffinity_tabel}{A matrix of WAffinity scores for all cells.}
+\item{count.matrix}{A sparse matrix containing gene expression counts where rows represent genes and columns represent cells.}
+
+\item{norm.matrix}{A sparse matrix containing normalized gene expression data for the same genes and cells.}
+
+\item{marker.genes}{A list where each element is a vector of marker genes corresponding to a particular cell type.}
 
 \item{scData}{A Seurat object containing cell metadata and dimensional reduction results.}
 
 \item{percentile}{A numeric value specifying the threshold percentile for sc2Assign (default is 0.25).}
 
-\item{reduction}{A string indicating the dimensionality reduction method to use (default is 'umap').}
+\item{reduction}{A string indicating the dimensionality reduction method to use (default is 'tsne').}
 
-\item{count.matrix}{A matrix containing gene expression counts where rows represent genes and columns represent cells.}
+\item{zero_marker}{How to handle zero-marker cells, i.e. cells with no counts for any marker gene, whose
+WAffinity scores are all zero. \code{"none"} (default) keeps the original behaviour. \code{"knn"} labels each
+zero-marker cell by the majority label of its nearest neighbours in \code{nn_graph}; see Details.}
 
-\item{norm.matrix}{A matrix containing normalized gene expression data for the same genes and cells.}
+\item{nn_graph}{Name of the k-nearest-neighbour graph in \code{scData@graphs} (from \code{Seurat::FindNeighbors()}).
+Used only when \code{zero_marker = "knn"}. Default \code{"RNA_nn"}.}
 
-\item{marker.genes}{A list where each element is a vector of marker genes corresponding to a particular cell type.}
+\item{nn_reduction}{Reduction used to measure neighbour distances for breaking ties. Default \code{"pca"}.}
+
+\item{nn_dims}{Dimensions of \code{nn_reduction} used for distances. If \code{NULL} (default), the dimensions
+of the \code{FindNeighbors()} call on \code{nn_reduction} are used, or all dimensions if none is recorded.}
+
+\item{n_iter}{Maximum number of voting rounds for zero-marker cells whose neighbours are all zero-marker cells. Default 3.}
 }
 \value{
-A list containing the misclassified cells and their reassigned cell types.
-
 A list containing:
 \describe{
   \item{WAffinity}{A vector of WAffinity-based cell type predictions.}
   \item{sc2Assign}{A vector of cell type predictions refined by the sc2Assign method.}
+  \item{zero_marker_cells}{Cells with no counts for any marker gene.}
 }
 }
 \description{
-This function refines the WAffinity predictions by reassigning cells using the difference between the top two cell type scores.
-
 This function performs cell type assignment using WAffinity and sc2Assign methods.
+}
+\examples{
+\dontrun{
+# Original behaviour
+res <- sc2Assign(count.matrix, norm.matrix, marker.genes, scData)
+
+# Label zero-marker cells from their nearest neighbours (needs Seurat::FindNeighbors())
+res <- sc2Assign(count.matrix, norm.matrix, marker.genes, scData, zero_marker = "knn")
+}
 }

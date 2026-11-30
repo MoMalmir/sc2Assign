@@ -7,9 +7,9 @@
 WAffinity_Score(count.matrix, count.matrix.markers, weight)
 }
 \arguments{
-\item{count.matrix}{A matrix of gene expression counts (rows = genes, columns = cells).}
+\item{count.matrix}{A sparse matrix of gene expression counts (rows = genes, columns = cells).}
 
-\item{count.matrix.markers}{A matrix of gene expression counts for marker genes.}
+\item{count.matrix.markers}{A sparse matrix of gene expression counts for marker genes.}
 
 \item{weight}{A numeric vector representing weights for each marker gene.}
 }

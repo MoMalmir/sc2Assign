@@ -4,7 +4,7 @@
 #' @seealso See iScience 2024 paper.
 #' @name sc2Assign_package
 # Load necessary libraries
-#' @importFrom stats cor quantile aggregate complete.cases
+#' @importFrom stats cor quantile
 #' @importFrom Seurat Embeddings
 #' @importFrom Matrix Matrix
 NULL  # This is necessary to document package-level imports
@@ -114,80 +114,179 @@ SC_WAffinity <- function(count.matrix, norm.matrix, marker.genes) {
 }
 
 
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+# Highest and second-highest score per cell (columns of a cell-type x cell matrix).
+# Ties go to the cell type listed first, as with order(decreasing = TRUE).
+.top_two <- function(score) {
+  ranked <- t(score)
+  ranked[is.na(ranked)] <- -Inf
+  first <- max.col(ranked, ties.method = "first")
+  ranked[cbind(seq_len(nrow(ranked)), first)] <- -Inf
+  second <- max.col(ranked, ties.method = "first")
+  cell <- seq_len(ncol(score))
+  list(first  = rownames(score)[first],
+       second = rownames(score)[second],
+       diff   = score[cbind(first, cell)] - score[cbind(second, cell)])
+}
+
+# Dimensions used for neighbour distances: explicit `nn_dims`, else the dims of
+# the FindNeighbors() call on `nn_reduction`, else all dimensions.
+.nn_dims <- function(scData, nn_reduction, nn_dims) {
+  n_avail <- ncol(Embeddings(scData, reduction = nn_reduction))
+  if (is.null(nn_dims)) {
+    cmds <- grep(paste0("^FindNeighbors\\..+\\.", nn_reduction, "$"), names(scData@commands), value = TRUE)
+    if (length(cmds)) nn_dims <- scData@commands[[cmds[length(cmds)]]]@params$dims
+  }
+  if (is.null(nn_dims)) nn_dims <- seq_len(n_avail)
+  nn_dims[nn_dims <= n_avail]
+}
+
+# Label each target cell with the majority label of its neighbours in `graph`.
+# Ties are broken by the smallest mean distance (in `emb`) to the tied neighbours.
+# Neighbours that are unlabelled (NA) or "unknown" do not vote; targets with no
+# voting neighbour are retried for up to `n_iter` rounds, then left "unknown".
+.vote_neighbors <- function(labels, targets, graph, emb, n_iter) {
+  nb <- as.data.frame(Matrix::summary(graph))
+  nb <- nb[targets[nb$i] & nb$i != nb$j & nb$x > 0, c("i", "j")]
+  dist <- sqrt(rowSums((emb[nb$i, , drop = FALSE] - emb[nb$j, , drop = FALSE])^2))
+
+  for (iter in seq_len(n_iter)) {
+    lab_j <- labels[nb$j]
+    use <- is.na(labels[nb$i]) & !is.na(lab_j) & lab_j != "unknown"
+    if (!any(use)) break
+    i <- nb$i[use]; lab <- lab_j[use]
+    grp <- match(paste(i, lab, sep = "\r"), unique(paste(i, lab, sep = "\r")))
+    first <- match(seq_len(max(grp)), grp)
+    votes <- data.frame(i = i[first], label = lab[first], n = tabulate(grp),
+                        mean_dist = as.vector(rowsum(dist[use], grp, reorder = TRUE)) / tabulate(grp),
+                        stringsAsFactors = FALSE)
+    votes <- votes[order(votes$i, -votes$n, votes$mean_dist, votes$label), ]
+    winner <- votes[!duplicated(votes$i), ]
+    labels[winner$i] <- winner$label
+  }
+  out <- labels[targets]
+  out[is.na(out)] <- "unknown"
+  out
+}
+
+.check_sc2Assign_inputs <- function(WAffinity_tabel, scData, percentile, reduction,
+                                    zero_marker, nn_graph, nn_reduction, n_iter) {
+  if (!inherits(scData, "Seurat")) stop("`scData` must be a Seurat object.")
+  if (!is.numeric(percentile) || length(percentile) != 1 || percentile < 0 || percentile > 1)
+    stop("`percentile` must be a single number between 0 and 1.")
+  if (nrow(WAffinity_tabel) < 2) stop("At least two cell types are needed.")
+  if (!all(colnames(WAffinity_tabel) %in% rownames(scData@meta.data)))
+    stop("All cells in the WAffinity table must be present in `scData`.")
+  if (!"WAffinity" %in% colnames(scData@meta.data))
+    stop("`scData` must contain a 'WAffinity' metadata column (see SC_WAffinity()).")
+  if (!reduction %in% names(scData@reductions))
+    stop(sprintf("Reduction '%s' not found in `scData`.", reduction))
+  if (zero_marker == "knn") {
+    if (!nn_graph %in% names(scData@graphs))
+      stop(sprintf("Graph '%s' not found in `scData@graphs`. Run Seurat::FindNeighbors() first, or use zero_marker = 'none'.", nn_graph))
+    if (!nn_reduction %in% names(scData@reductions))
+      stop(sprintf("Reduction '%s' (nn_reduction) not found in `scData`.", nn_reduction))
+    if (!is.numeric(n_iter) || length(n_iter) != 1 || n_iter < 1) stop("`n_iter` must be a positive integer.")
+  }
+  invisible(TRUE)
+}
+
 #' SC_sc2Assign Function
 #'
 #' This function refines the WAffinity predictions by reassigning cells using the difference between the top two cell type scores.
+#' Cells whose score gap falls in the lowest \code{percentile} are reassigned to whichever of their two
+#' highest-scoring cell types has the nearer centroid (computed from the remaining cells) in \code{reduction}.
 #'
-#' @param WAffinity_tabel A matrix of WAffinity scores for all cells.
-#' @param scData A Seurat object containing cell data and dimensionality reduction results.
+#' @param WAffinity_tabel A matrix of WAffinity scores for all cells (cell types x cells).
+#' @param scData A Seurat object containing cell data, a \code{WAffinity} metadata column and dimensionality reduction results.
 #' @param percentile The percentile threshold used for identifying uncertain cell assignments.
 #' @param reduction A string specifying the dimensionality reduction method (e.g., 'tsne', 'pca').
+#' @param zero_marker How to handle zero-marker cells, i.e. cells with no counts for any marker gene, whose
+#'   WAffinity scores are all zero. \code{"none"} (default) keeps the original behaviour. \code{"knn"} labels each
+#'   zero-marker cell by the majority label of its nearest neighbours in \code{nn_graph}; see Details.
+#' @param nn_graph Name of the k-nearest-neighbour graph in \code{scData@graphs} (from \code{Seurat::FindNeighbors()}).
+#'   Used only when \code{zero_marker = "knn"}. Default \code{"RNA_nn"}.
+#' @param nn_reduction Reduction used to measure neighbour distances for breaking ties. Default \code{"pca"}.
+#' @param nn_dims Dimensions of \code{nn_reduction} used for distances. If \code{NULL} (default), the dimensions
+#'   of the \code{FindNeighbors()} call on \code{nn_reduction} are used, or all dimensions if none is recorded.
+#' @param n_iter Maximum number of voting rounds for zero-marker cells whose neighbours are all zero-marker cells. Default 3.
 #'
-#' @return A list containing the misclassified cells and their reassigned cell types.
+#' @details
+#' Zero-marker cells have a score gap of zero, so they always fall below the percentile threshold. With
+#' \code{zero_marker = "none"} they are reassigned like other low-confidence cells, between the first two cell
+#' types in \code{marker.genes}. With \code{zero_marker = "knn"} the threshold and centroids are unchanged and
+#' only zero-marker cells are handled differently: after the low-confidence cells are reassigned, each zero-marker cell takes the most frequent label
+#' among its neighbours in \code{nn_graph} (zero-marker and "unknown" neighbours do not vote). Ties are broken by
+#' the smallest mean distance to the tied neighbours in \code{nn_reduction}. Cells with no voting neighbour after
+#' \code{n_iter} rounds remain "unknown".
+#'
+#' @return A list containing:
+#' \describe{
+#'   \item{misclassified_cells}{Low-confidence cells reassigned using the reduction.}
+#'   \item{reassigned_types}{Named vector of new cell types for all reassigned cells (including zero-marker cells when \code{zero_marker = "knn"}).}
+#'   \item{zero_marker_cells}{Cells with no counts for any marker gene.}
+#' }
 #' @export
-#' @name sc2Assign
-SC_sc2Assign <- function(WAffinity_tabel, scData, percentile, reduction = 'tsne') {
-  get_max_diff_and_rows <- function(column) {
-    sorted_indices <- order(column, decreasing = TRUE)
-    if (length(sorted_indices) < 2) return(c(NA, NA, NA))
-    first_max <- column[sorted_indices[1]]
-    second_max <- column[sorted_indices[2]]
-    diff <- first_max - second_max
-    first_max_row <- rownames(WAffinity_tabel)[sorted_indices[1]]
-    second_max_row <- rownames(WAffinity_tabel)[sorted_indices[2]]
-    return(c(diff, first_max_row, second_max_row))
-  }
+#' @name SC_sc2Assign
+SC_sc2Assign <- function(WAffinity_tabel, scData, percentile, reduction = 'tsne',
+                         zero_marker = c("none", "knn"), nn_graph = "RNA_nn",
+                         nn_reduction = "pca", nn_dims = NULL, n_iter = 3) {
+  zero_marker <- match.arg(zero_marker)
+  .check_sc2Assign_inputs(WAffinity_tabel, scData, percentile, reduction,
+                          zero_marker, nn_graph, nn_reduction, n_iter)
 
-  max_diff_and_rows <- apply(WAffinity_tabel, 2, get_max_diff_and_rows)
-  max_diff_df <- as.data.frame(t(max_diff_and_rows), stringsAsFactors = FALSE)
-  colnames(max_diff_df) <- c("Diff", "First_Max_Row", "Second_Max_Row")
+  score <- as.matrix(WAffinity_tabel)
+  cells <- colnames(score)
+  waffinity <- as.character(scData@meta.data[cells, "WAffinity"])
 
-  max_diff_df$Diff <- as.numeric(max_diff_df$Diff)
-  max_diff_df <- max_diff_df[complete.cases(max_diff_df), ]
+  # Confidence = gap between the two highest WAffinity scores
+  top <- .top_two(score)
+  zero <- colSums(score > 0, na.rm = TRUE) == 0
+  valid <- !is.na(top$diff)
+  threshold <- quantile(top$diff[valid], percentile)
+  low <- valid & top$diff <= threshold & (zero_marker == "none" | !zero)
+  misclassified_cells <- cells[low]
 
-  threshold <- quantile(max_diff_df$Diff, percentile)
-  filtered_df <- max_diff_df[max_diff_df$Diff <= threshold, ]
-  misclassified_cells <- rownames(filtered_df)
-
-  if (length(misclassified_cells) == 0) {
+  if (length(misclassified_cells) == 0 && !(zero_marker == "knn" && any(zero))) {
     stop("No misclassified cells found based on the given percentile threshold.")
   }
 
-  reduc_coords <- Embeddings(scData, reduction = reduction)
-  scData@meta.data$reduc_1 <- reduc_coords[,1]
-  scData@meta.data$reduc_2 <- reduc_coords[,2]
+  new_types <- waffinity[low]
+  if (any(low)) {
+    # Centroids of the confident cells for each WAffinity cell type
+    coords <- Embeddings(scData, reduction = reduction)[cells, 1:2, drop = FALSE]
+    confident <- !low & (zero_marker == "none" | !zero)
+    types <- unique(waffinity[confident])
+    grp <- match(waffinity[confident], types)
+    centroids <- vapply(1:2, function(k) as.vector(tapply(coords[confident, k], grp, mean)), numeric(length(types)))
+    centroids <- matrix(centroids, ncol = 2, dimnames = list(types, NULL))
 
-  confident_cells <- setdiff(rownames(scData@meta.data), misclassified_cells)
-  cell_type_means <- aggregate(cbind(reduc_1, reduc_2) ~ WAffinity, data = scData@meta.data[confident_cells, ], FUN = mean)
-  existing_types <- cell_type_means$WAffinity
+    # Low-confidence cells move to the nearer of their two top-scoring types
+    type1 <- top$first[low]; type2 <- top$second[low]
+    known <- type1 %in% types & type2 %in% types
+    x <- coords[low, , drop = FALSE][known, , drop = FALSE]
+    dist1 <- sqrt(rowSums((x - centroids[type1[known], , drop = FALSE])^2))
+    dist2 <- sqrt(rowSums((x - centroids[type2[known], , drop = FALSE])^2))
+    new_types[known] <- ifelse(dist1 < dist2, type1[known], type2[known])
+  }
+  reassigned_types <- stats::setNames(new_types, misclassified_cells)
 
-  reassign_cells <- function(cell) {
-    cell_coords <- reduc_coords[cell, , drop = FALSE]
-    type1 <- filtered_df[cell, "First_Max_Row"]
-    type2 <- filtered_df[cell, "Second_Max_Row"]
-
-    if (!(type1 %in% existing_types) || !(type2 %in% existing_types)) {
-      return(scData@meta.data[cell, "WAffinity"])
-    }
-
-    mean_type1 <- cell_type_means[cell_type_means$WAffinity == type1, c("reduc_1", "reduc_2"), drop = FALSE]
-    mean_type2 <- cell_type_means[cell_type_means$WAffinity == type2, c("reduc_1", "reduc_2"), drop = FALSE]
-
-    dist_to_type1 <- sqrt(sum((cell_coords - mean_type1)^2))
-    dist_to_type2 <- sqrt(sum((cell_coords - mean_type2)^2))
-
-    if (dist_to_type1 < dist_to_type2) {
-      return(type1)
-    } else {
-      return(type2)
-    }
+  # Zero-marker cells: majority label of their nearest neighbours
+  if (zero_marker == "knn" && any(zero)) {
+    labels <- waffinity
+    labels[low] <- new_types
+    labels[zero] <- NA
+    graph <- scData@graphs[[nn_graph]][cells, cells]
+    emb <- Embeddings(scData, reduction = nn_reduction)[cells, .nn_dims(scData, nn_reduction, nn_dims), drop = FALSE]
+    zero_types <- .vote_neighbors(labels, zero, graph, emb, n_iter)
+    reassigned_types <- c(reassigned_types, stats::setNames(zero_types, cells[zero]))
   }
 
-  misclassified <- intersect(misclassified_cells, rownames(scData@meta.data))
-  reassigned_types <- sapply(misclassified_cells, reassign_cells)
-  names(reassigned_types) <- misclassified_cells
-
-  return(list(misclassified_cells = misclassified_cells, reassigned_types = reassigned_types))
+  return(list(misclassified_cells = misclassified_cells, reassigned_types = reassigned_types,
+              zero_marker_cells = cells[zero]))
 }
 
 #' sc2Assign Function
@@ -200,16 +299,29 @@ SC_sc2Assign <- function(WAffinity_tabel, scData, percentile, reduction = 'tsne'
 #' @param scData A Seurat object containing cell metadata and dimensional reduction results.
 #' @param percentile A numeric value specifying the threshold percentile for sc2Assign (default is 0.25).
 #' @param reduction A string indicating the dimensionality reduction method to use (default is 'tsne').
+#' @inheritParams SC_sc2Assign
 #'
 #' @return A list containing:
 #' \describe{
 #'   \item{WAffinity}{A vector of WAffinity-based cell type predictions.}
 #'   \item{sc2Assign}{A vector of cell type predictions refined by the sc2Assign method.}
+#'   \item{zero_marker_cells}{Cells with no counts for any marker gene.}
 #' }
 #' @export
 #'
+#' @examples
+#' \dontrun{
+#' # Original behaviour
+#' res <- sc2Assign(count.matrix, norm.matrix, marker.genes, scData)
+#'
+#' # Label zero-marker cells from their nearest neighbours (needs Seurat::FindNeighbors())
+#' res <- sc2Assign(count.matrix, norm.matrix, marker.genes, scData, zero_marker = "knn")
+#' }
 #' @name sc2Assign
-sc2Assign <- function(count.matrix, norm.matrix, marker.genes, scData, percentile = 0.25, reduction = 'tsne') {
+sc2Assign <- function(count.matrix, norm.matrix, marker.genes, scData, percentile = 0.25, reduction = 'tsne',
+                      zero_marker = c("none", "knn"), nn_graph = "RNA_nn", nn_reduction = "pca",
+                      nn_dims = NULL, n_iter = 3) {
+  zero_marker <- match.arg(zero_marker)
 
   # Ensure all marker genes are included in the count matrix
   geneNames <- rownames(count.matrix)
@@ -223,16 +335,17 @@ sc2Assign <- function(count.matrix, norm.matrix, marker.genes, scData, percentil
   scData$WAffinity <- WAffinity_Score_result$predict
 
   # sc2Assign prediction
-  sc2Assign_results <- SC_sc2Assign(WAffinity_tabel, scData, percentile, reduction)
-  misclassified_cells <- sc2Assign_results$misclassified_cells
+  sc2Assign_results <- SC_sc2Assign(WAffinity_tabel, scData, percentile, reduction,
+                                    zero_marker = zero_marker, nn_graph = nn_graph,
+                                    nn_reduction = nn_reduction, nn_dims = nn_dims, n_iter = n_iter)
   reassigned_types <- sc2Assign_results$reassigned_types
 
   # Update the reassigned cell types in Seurat object
   scData$sc2Assign <- scData$WAffinity
-  for (cell_name in misclassified_cells) {
-    scData@meta.data[cell_name, "sc2Assign"] <- reassigned_types[cell_name]
-  }
+  idx <- match(names(reassigned_types), rownames(scData@meta.data))
+  scData@meta.data$sc2Assign[idx] <- unname(reassigned_types)
 
   # Return both WAffinity and sc2Assign predictions
-  return(list(WAffinity = scData$WAffinity, sc2Assign = scData$sc2Assign))
+  return(list(WAffinity = scData$WAffinity, sc2Assign = scData$sc2Assign,
+              zero_marker_cells = sc2Assign_results$zero_marker_cells))
 }

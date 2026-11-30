@@ -7,7 +7,7 @@ export(WAffinity_Weight)
 export(sc2Assign)
 importFrom(Matrix,Matrix)
 importFrom(Seurat,Embeddings)
-importFrom(stats,aggregate)
-importFrom(stats,complete.cases)
-importFrom(stats,cor)
-importFrom(stats,quantile)
+importFrom(stats,
+  cor,
+  quantile
+)

@@ -1,7 +1,7 @@
 Package: sc2Assign
 Type: Package
 Title: A Package for Automatically Cell Type Assignment in Single Cell Level
-Version: 0.1.0
+Version: 0.2.0
 Authors@R: 
     c(person("Mostafa", "Malmir", email = "mostafa.malmir@utsa.edu", role = c("aut", "cre")),
     person("Yidong", "Chen", email = "cheny8@uthscsa.edu", role = "aut"),
@@ -11,4 +11,6 @@ License: MIT + file LICENSE
 Encoding: UTF-8
 LazyData: true
 Imports: stats, Seurat, Matrix
-RoxygenNote: 7.3.2
+Suggests: testthat (>= 3.0.0), SeuratObject
+Config/testthat/edition: 3
+Config/roxygen2/version: 8.1.1

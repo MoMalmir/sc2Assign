@@ -7,7 +7,7 @@
 WAffinity_Weight(norm.matrix.markers, gene.markers)
 }
 \arguments{
-\item{norm.matrix.markers}{A normalized matrix of marker genes' expression data.}
+\item{norm.matrix.markers}{A normalized sparse matrix of marker genes' expression data.}
 
 \item{gene.markers}{A vector of marker genes.}
 }

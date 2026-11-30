@@ -7,9 +7,9 @@
 SC_WAffinity(count.matrix, norm.matrix, marker.genes)
 }
 \arguments{
-\item{count.matrix}{A matrix containing gene expression counts (rows = genes, columns = cells).}
+\item{count.matrix}{A sparse matrix containing gene expression counts (rows = genes, columns = cells).}
 
-\item{norm.matrix}{A matrix of normalized gene expression values for the same genes and cells.}
+\item{norm.matrix}{A sparse matrix of normalized gene expression values for the same genes and cells.}
 
 \item{marker.genes}{A list of marker genes for each cell type.}
 }

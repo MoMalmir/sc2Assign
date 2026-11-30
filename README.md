@@ -1,4 +1,4 @@
-# sc2Assign v0.1.0
+# sc2Assign v0.2.0
 **sc2Assign** is a novel algorithm designed for robust and accurate cell type assignment in single-cell RNA sequencing (scRNA-seq) data. By leveraging weighted affinity scores and cell-cell distance metrics, sc2Assign enhances the identification of known and rare cell types in heterogeneous scRNA-seq datasets. This approach integrates non-marker gene expression data to refine cell type assignment, overcoming the limitations of traditional clustering and marker-gene-based methods.
 
 ![](Images/sc2Assign_blockdiagram.png)
@@ -26,6 +26,9 @@ The ouput files are sc2Assign and WAffinity prediicted cell type for each single
 # Usage
 ```
 pred_results <- sc2Assign(count.matrix, norm.matrix, marker.genes, scData, percentile = 0.25, reduction = 'tsne')
+
+# Optional: label zero-marker cells from their nearest neighbours
+pred_results <- sc2Assign(count.matrix, norm.matrix, marker.genes, scData, zero_marker = 'knn')
 ```
 
 *in which*
@@ -41,6 +44,16 @@ pred_results <- sc2Assign(count.matrix, norm.matrix, marker.genes, scData, perce
 - **percentile (default = 0.25):** A numeric value between 0 and 1 that specifies the threshold for identifying uncertain cell assignments. Cells with WAffinity scores that fall below this percentile are considered less confident and are subject to reassignment using the sc2Assign method. The default value of 0.25 means that the lowest 25% of cells (in terms of confidence) will be considered for reassignment.
 
 - **reduction (default = 'tsne'):**  A string specifying the dimensionality reduction method to use when reassigning uncertain cells. Options can include 'tsne', 'umap', 'pca', or other methods available in the Seurat object.
+
+- **zero_marker (default = 'none'):** How to handle *zero-marker cells*, i.e. cells with no counts for any marker gene (all WAffinity scores are zero). These are common in shallow datasets. With `'none'` the original behaviour is kept. With `'knn'`, only zero-marker cells are handled differently: each one is assigned the majority label of its nearest neighbours in the k-nearest-neighbour graph built by `Seurat::FindNeighbors()`. Ties are broken by the smallest mean distance to the tied neighbours.
+
+- **nn_graph (default = 'RNA_nn'):** Name of the neighbour graph in `scData@graphs` used when `zero_marker = 'knn'`.
+
+- **nn_reduction (default = 'pca'), nn_dims (default = NULL):** Reduction and dimensions used to measure neighbour distances for tie-breaking. If `nn_dims` is `NULL`, the dimensions used in `FindNeighbors()` are used.
+
+- **n_iter (default = 3):** Maximum number of voting rounds for zero-marker cells whose neighbours are also zero-marker cells.
+
+The returned list contains `WAffinity`, `sc2Assign` and `zero_marker_cells` (the names of cells with no marker counts).
 
 # Tutorial
 A comprehensive tutorial explaining how to use the **sc2Assign** function for cell type assignment is provided in the **Tutorial** directory of this package. The tutorial includes detailed instructions, example code, and step-by-step guidance to help you understand and apply the **sc2Assign** method to your own datasets.
